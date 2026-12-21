@@ -6,7 +6,7 @@
 
 ## Installation
 It is recommended to create a virtual environment before installing dependencies.
-suggested python >=3.14
+suggested python >=3.9
 
 ## Create a virtual environment
 ```bash
@@ -15,18 +15,13 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-## Install PGD-MOC
-```bash
-git clone https://github.com/palmamichele/pgdmoc.git
-```  
-
 ## Download your ImageNet dataset 
 Refer to https://www.kaggle.com/competitions/imagenet-object-localization-challenge/data (suggested kagglehub)
 
 Convert the val folder to the same format as the train folder (i.e., move the images to their respective folders). (credits: https://github.com/fh295/semanticCNN, https://raw.githubusercontent.com/soumith/imagenetloader.torch/master/valprep.sh)
 
 ## Usage
-for reproducing paper experimental section, grant permission and run the .sh script
+In order to reproduce the paper experimental section, grant permission and run the .sh script
 ```bash
 chmod +x run.sh
 ./run.sh
