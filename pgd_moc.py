@@ -25,9 +25,47 @@ def project_l2(x,a, epsilon):
 
     return a + scale * diff
 
+def project_l1(x,a,epsilon):
+    """
+    Project each point in x onto the L1 ball centered at a with radius epsilon
+    (following Duchi et al. 2008, sort-based Euclidean projection)
+    """
+
+    diff = x-a
+    v = diff.flatten(1)
+    abs_v = v.abs()
+    n = v.shape[1]
+
+    mu, _ = torch.sort(abs_v, dim=1, descending=True)
+    cumsum= mu.cumsum(dim=1)
+    j = torch.arange(1, n+1, device=x.device, dtype=x.dtype)
+    cond = mu*j > cumsum-epsilon
+    rho = torch.where(cond, j, torch.zeros_like(j)).max(dim=1).values.clamp(min=1)
+    theta = (cumsum.gather(1, rho.long().sub(1).unsqueeze(1))  -epsilon)/rho.unsqueeze(1)
+    theta = theta.clamp(min=0)
+    w = v.sign() * (abs_v-theta).clamp(min=0)
+
+    points_inside = abs_v.sum(dim=1, keepdim=True) <= epsilon
+    w = torch.where(points_inside, v, w)
+    return a + w.view_as(diff)
+
+
 def initialize_perturbation(x,t, norm):
 
-    if norm == "L2":
+    if norm == "L1":
+        delta = torch.empty_like(x).exponential_() #iid Laplace entries normalized in L1
+        delta = delta * (2 * torch.randint_like(x,0,2)-1)
+
+        delta_norm = delta.flatten(1).norm(p=1, dim=1, keepdim=True)
+        delta_norm = delta_norm.view(-1, *([1]* (x.ndim-1) ))
+        delta = delta/ (delta_norm+ 1e-12)
+        u = torch.rand(x.shape[0], 1, device=x.device, dtype=x.dtype)
+        dimension = x[0].numel()
+        radius = t * u.pow(1.0/dimension)
+        delta = delta * radius.view(-1, *([1]*(x.ndim-1)))
+        return delta 
+
+    elif norm == "L2":
         delta = torch.randn_like(x)
 
         delta_norm = delta.flatten(1).norm(p=2, dim=1, keepdim=True)
@@ -35,27 +73,20 @@ def initialize_perturbation(x,t, norm):
 
         delta = delta / (delta_norm + 1e-12)
 
-        u = torch.rand(
-            x.shape[0], 1,
-            device=x.device,
-            dtype=x.dtype
-        )
+        u = torch.rand(x.shape[0], 1,device=x.device,dtype=x.dtype)
 
         dimension = x[0].numel()
         radius = t * u.pow(1.0 / dimension)
 
-        delta = delta * radius.view(
-            -1, *([1] * (x.ndim - 1))
-        )
+        delta = delta * radius.view(-1, *([1] * (x.ndim - 1)))
 
         #return torch.zeros_like(x)
         return delta
 
-        
-
+    
     elif norm == "Linf":
         return torch.empty_like(x).uniform_(-t, t)
-
+    
     else:
         raise Exception(f"Sorry, no implementation for the specified norm: {norm}")
 
@@ -107,14 +138,16 @@ def moc_regularizer(t_values, f, xb, dx, dy, learning_rate, clipping_f):
     return moc_regularizer_value, omega_values, t_values
 
 
+def l1_distance(x,y):
+    diff = x-y
+    return diff.flatten(1).norm(p=1, dim=1)
+
+
 def l2_distance(x,y):
     diff = x-y
     return diff.flatten(1).norm(p=2, dim=1)
 
 
-def l1_distance(x,y):
-    diff = x-y
-    return diff.flatten(1).norm(p=1, dim=1)
 
 def linf_distance(x,y):
     diff = x - y
@@ -122,7 +155,7 @@ def linf_distance(x,y):
 
 def pgd_m(t,f,x,z,dx, dy,step_size, clipping_f=None,M=20, n_restarts=1):
     """
-    x: a batch of datapoints assumed to be in set S.
+    x: a batch of datapoints assumed to be in set S. independence assumption of obs in the batch
     
     z: a batch of datapoints, can be either network output on x i.e. f(x), or original label value for x (i,e, y(x)) 
     
@@ -139,9 +172,9 @@ def pgd_m(t,f,x,z,dx, dy,step_size, clipping_f=None,M=20, n_restarts=1):
     This function is deliberately not differentiable wrt network parameters.
     """
 
-    #independence assumption of obs in the batch
+    l1_q=99.0 #controls how many pixels each L1 step changes
     if dx=="L1":
-        raise Exception(f"Sorry, no implementation for the specified norm: {dx}")
+        pass
     elif dx=="L2":
         # dx_f = np.linalg.norm 
         # proj_f = project_l2 
@@ -157,10 +190,7 @@ def pgd_m(t,f,x,z,dx, dy,step_size, clipping_f=None,M=20, n_restarts=1):
 
     if t == 0:
         B = x.shape[0]
-        return (
-            torch.zeros(B, device=x.device, dtype=x.dtype),
-            torch.zeros_like(x),
-        )
+        return (torch.zeros(B, device=x.device, dtype=x.dtype),torch.zeros_like(x),)
 
 
     B = x.shape[0]
@@ -203,7 +233,7 @@ def pgd_m(t,f,x,z,dx, dy,step_size, clipping_f=None,M=20, n_restarts=1):
                         f"got {tuple(objective.shape)}"
                     )
 
-
+                #gradient of each example's objective w.r.t. its own delta assuming examples are independent
                 grad = torch.autograd.grad(
                     objective.sum(),
                     delta,
@@ -211,10 +241,19 @@ def pgd_m(t,f,x,z,dx, dy,step_size, clipping_f=None,M=20, n_restarts=1):
                     create_graph=False
                 )[0]
 
-                #gradient of each example's objective w.r.t. its own delta assuming examples are independent
-
+                
                 #gradient step update based on the specific norm, returns updated delta.
-                if dx == "L2":
+                if dx=="L1":
+                    g = grad.flatten(1)
+                    n = g.shape[1]
+                    k = max(1, int(np.ceil((1.0-l1_q/100.0)*n)))
+                    idx = g.abs().topk(k, dim=1).indices
+                    e = torch.zeros_like(g).scatter_(1, idx, g.gather(1, idx).sign())
+                    e = e/(e.abs().sum(dim=1, keepdim=True)+1e-12)
+                    delta = delta + step_size*e.view_as(grad)
+                    adv_x = project_l1(x+delta, x, t)
+                
+                elif dx == "L2":
                     grad_norm = grad.flatten(1).norm(p=2, dim=1, keepdim=True)
                     grad_normalized = grad / (
                         grad_norm.view(B, *([1] * (grad.ndim - 1))) + 1e-12
