@@ -11,6 +11,7 @@ suggested python >=3.14
 ## Create a virtual environment
 ```bash
 python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
@@ -31,9 +32,4 @@ chmod +x run.sh
 ./run.sh
 ```  
 
-to produce the summary tables (needs manual adjustement of headers) run python script
-```bash
-python3 build_tables_tex.py
-```  
-
-
+just move the created experiments folder into tex file

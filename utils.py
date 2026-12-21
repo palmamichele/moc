@@ -1,26 +1,52 @@
 import numpy as np 
+import torch 
+import os 
+import argparse
 import matplotlib.pyplot as plt 
-import csv
-import torch
-from torch import nn, optim
+import pandas as pd 
+from pgd_moc import pgd_m, per_example, l2_distance, linf_distance, l1_distance
+from torchvision.utils import save_image
 from pathlib import Path
-from pgdmoc.pgd_moc import pgd_m_x, pgd_moc, make_t_grid
-import pandas as pd
 
 
-class Tee:
-    def __init__(self, *files):
-        self.files = files
+def get_args():
+    parser = argparse.ArgumentParser(description="configuration")
 
-    def write(self, data):
-        for f in self.files:
-            f.write(data)
-            f.flush()
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--epsilon_tr", type=float, default=0.1)
+    parser.add_argument("--epsilon_te", type=float, default=0.5)
+    parser.add_argument("--starting_epsilon_tr", type=float, default=0.01)
+    parser.add_argument("--num_epochs", type=int, default=10)
+    parser.add_argument("--nbins_tr", type=int, default=1, help="Number of sites in the epsilon_tr grid")
+    parser.add_argument("--nbins_te", type=int, default=10, help="Number of sites in the epsilon_te grid")
+    parser.add_argument("--learning_rate", type=float, default=0.05, help="Step size of GD for the network (same as PGD)")
+    parser.add_argument("--dy", type=str, default="Linf", help="Metric for MOC computation (output space)")
+    parser.add_argument("--dx", type=str, default="Linf", help="Metric used in MOC and adversarial training (input space)")
+    parser.add_argument("--clipping_f", type=str, default="box_clipping", help="either None or box_clipping")
+    parser.add_argument("--batch_size", type=int, default=64)
+    parser.add_argument("--momentum", type=float, default=0.0)
 
-    def flush(self):
-        for f in self.files:
-            f.flush()
+    args = parser.parse_args()
 
+    args.dy_string = args.dy 
+
+    if args.dy == "Linf":
+        args.dy = linf_distance
+    elif args.dy == "L2":
+        args.dy = l2_distance
+    elif args.dy == "L1":
+        args.dy = l1_distance
+    else:
+        parser.error(f"dy '{args.dy}' currently not implemented")
+
+    if args.clipping_f=="None":
+        args.clipping_f=None
+    elif args.clipping_f=="box_clipping":
+        args.clipping_f=box_clipping
+    else:
+        parser.error(f"clipping_f '{args.clipping_f}' currently not implemented")
+
+    return args
 
 
 def box_clipping(x):
@@ -30,243 +56,496 @@ def box_clipping(x):
     return torch.clamp(x, a,b)
 
 
-def per_example_mse(pred, target):
-    # nn.MSELoss(reduction='none') returns shape (batch_size, 1)
-    # We squeeze it to get (batch_size,)
-    loss_fn = nn.MSELoss(reduction='none')
-    return loss_fn(pred, target).squeeze(-1)
+def compute_adv_values(model, loader, epsilon, criterion, dx, learning_rate, clipping_f, device, num_visualize=1):
+    #returns in eval mode, the adversarial loss, and total number of samples seen via loader, for given perturbation budget epsilon
+    #additionally it returns (some) adversarial examples and related predicted labels, and the corresponding clean version 
+
+    was_training = model.training   #remember the caller's mode
+    model.eval()                    #dropout off, BatchNorm uses running stats
+
+    #returns avg adversarial loss and the accuracy across the entire loader 
+    total_loss=0
+    total_samples = 0
+    total_acc=0
+
+    clean_examples = []
+    adv_examples = []
+    example_labels = []
+    adv_predictions = []
 
 
-def l2_distance(x,y):
-    diff = x-y
-    return diff.flatten(1).norm(p=2, dim=1)
+    for xb,yb in loader:
+        xb = xb.to(device)
+        yb = yb.to(device)
 
-
-def l1_distance(x,y):
-    diff = x-y
-    return diff.flatten(1).norm(p=1, dim=1)
-
-def linf_distance(x,y):
-    diff = x - y
-    return diff.flatten(1).norm(p=float('inf'), dim=1)
-
-def accuracy_under_attack(
-    model,
-    data_loader,
-    criterion,
-    clipping_f,
-    norm,
-    epsilon=0.3,
-    alpha=0.01,
-    num_iter=40
-):
-    """
-    Accuracy under an untargeted PGD attack.
-    """
-
-    model.eval()
-
-    correct = 0
-    total = 0
-
-    for images, labels in data_loader:
-
-        # Generate adversarial examples
-        _, deltas = pgd_m_x(model,images, labels,epsilon,criterion,norm,clipping_f,num_iter,alpha)
-
-        adv_images = images+deltas
-
-        # Evaluate adversarial examples
-        with torch.no_grad():
-            logits = model(adv_images)
-            preds = logits.argmax(dim=1)
-
-        correct += (preds == labels).sum().item()
-        total += labels.size(0)
-
-    return correct / total
-
-
-
-
-def compute_robustness_auc(adv_mse_by_eps, attacks_budget):
-    """
-    Compute the area under the adversarial MSE curve
-    using the trapezoidal rule.
-
-    Lower AUC = better average adversarial MSE over
-    the evaluated perturbation range.
-    """
-    epsilons = np.asarray(attacks_budget, dtype=float)
-
-    # Ensure points are ordered by perturbation magnitude.
-    order = np.argsort(epsilons)
-    epsilons = epsilons[order]
-
-    mse_values = np.asarray(
-        [adv_mse_by_eps[b] for b in attacks_budget],
-        dtype=float,
-    )[order]
-
-    return float(np.trapezoid(mse_values, x=epsilons))
-
-
-
-class LipConstEstimatorL1():
-    def __init__(self, model):
-        """
-        Extract weights directly from PyTorch model (no extract_model_info needed).
-        Assumes sequential fully-connected layers: Linear -> optional activation.
-        """
-        self.weights = []
-        self.num_layers = 0
+        #generate adv examples via pgd with budget t  (according to loss_f)
+        _, deltas = pgd_m(epsilon,model,xb,yb,dx, per_example(criterion),learning_rate, clipping_f)
         
-        
-        for module in model.modules():
-            if isinstance(module, torch.nn.Linear):
-                self.weights.append(module.weight.data)  
-                self.num_layers += 1
-        
-        if self.num_layers == 0:
-            raise ValueError("No Linear layers found in model.")
-        
-        print(f"Extracted {self.num_layers} linear layer weights.")
-
-    def estimate_trivial_l1(self):
-        """trivial bound:|W|_1 = max column sum of |W|"""
-        l1_norms = []
-        for w in self.weights:
-            col_sums = torch.sum(torch.abs(w), dim=0) 
-            l1_norm = torch.max(col_sums)
-            l1_norms.append(l1_norm)
-        
-        bound = torch.prod(torch.tensor(l1_norms)).item()
-        return bound
-
-
-def save_moc(moc, savepath, lbl):
-    """
-    moc is an array
-    """
-            
-    with open(Path(savepath) / f"{lbl}.csv", "w", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f)
-            for x in moc:
-                writer.writerow([x])
-
-
-def lipschitz_from_fmoc(fmocs, deltas):
-    """Computes the discrete lipschitz constant from discrete modulus of continuity, as sup moc(d)/d for all d>0"""
-    fmocs = np.asarray(fmocs)
-    deltas = np.asarray(deltas)
-    mask = deltas > 0          # safety
-    return np.max(fmocs[mask] / deltas[mask])
-
-
-def pad_moc_with_last(moc, target_len):
-    """
-    Pad a monotone MOC with its last value until target_len.
-    If moc is longer, truncate it.
-    If empty, return [None] * target_len.
-    """
-    moc = list(moc)
-    if len(moc) == 0:
-        return [None] * target_len
-
-    if len(moc) >= target_len:
-        return moc[:target_len]
-
-    last_val = moc[-1]
-    return moc + [last_val] * (target_len - len(moc))
-
-
-def export_split_to_csv(loader, split_name, tr_model, un_model, output_path, model_id):
-    x_file = output_path / f"X_{split_name}.csv"
-    y_file = output_path / f"Y_{split_name}.csv"
-    tr_file = output_path / f"F_{split_name}_{model_id}.csv"
-    utr_file = output_path / f"F_un_{split_name}_{model_id}.csv"
-
-
-    with (
-        open(x_file, "w", newline="") as fx,
-        open(y_file, "w", newline="") as fy,
-        open(tr_file, "w", newline="") as ftr,
-        open(utr_file, "w", newline="") as fun 
-
-    ):
-        x_writer = csv.writer(fx)
-        y_writer = csv.writer(fy)
-        tr_writer = csv.writer(ftr)
-        un_writer = csv.writer(fun)
-
-        tr_model.eval()
-        un_model.eval()
+        adv_inputs = xb + deltas
 
         with torch.no_grad():
-            for x, y in loader:
-                un_output = un_model(x)
-                tr_output = tr_model(x)
+            adv_outputs = model(adv_inputs) #logits for a classifier
+            preds = adv_outputs.argmax(dim=1)
+            adv_loss = criterion(adv_outputs, yb)
 
-                x_row = x[0].flatten().cpu().tolist()
-                y_row = y[0].flatten().cpu().tolist()
-                tr_row = tr_output[0].flatten().cpu().tolist()
+        total_acc += (preds == yb).sum().item()
+        total_loss += adv_loss.item()* xb.size(0)
+        total_samples += xb.size(0)
 
-                x_writer.writerow(x_row)
-                y_writer.writerow(y_row)
-                tr_writer.writerow(tr_row)
-
-                un_row = un_output[0].flatten().cpu().tolist()
-                un_writer.writerow(un_row)
-
-    print(f"Exported {split_name} split to {output_path}")
-
-
-class NeuralNet(nn.Module):
-    def __init__(self, hidden_layers=1, hidden_units=512, input_size=28*28, output_size=10):
-        super(NeuralNet, self).__init__()
-        
-        self.flatten = nn.Flatten()
-        
-        layers = []
-        
-        
-        if hidden_layers > 0:
-            layers.append(nn.Linear(input_size, hidden_units))
-            layers.append(nn.ReLU())
+        remaining = num_visualize - len(clean_examples)
+        if remaining > 0:
             
-            
-            for _ in range(hidden_layers - 1):
-                layers.append(nn.Linear(hidden_units, hidden_units))
-                layers.append(nn.ReLU())
-            
-           
-            layers.append(nn.Linear(hidden_units, output_size))
+            n = min(remaining, xb.size(0))
+
+            clean_examples.extend(xb[:n].detach().cpu())
+            adv_examples.extend(adv_inputs[:n].detach().cpu())
+            example_labels.extend(yb[:n].detach().cpu().tolist())
+            adv_predictions.extend(preds[:n].detach().cpu().tolist())
+
+    model.train(was_training)
+    return total_loss/total_samples, total_acc/total_samples, clean_examples, adv_examples, example_labels, adv_predictions
+
+
+def compute_robustness_auc(hist, epsilon_grid):
+    #given a grid with T sites (attack budgets), and resulting adversarial accuracy per site, computes area under Robustness curve.
+    #for each respective training mode 
+
+    training_modes = list(hist.keys())
+    hist_auc = {mode: {} for mode in training_modes}
+
+    for mode in training_modes:
+        adv_accuracies_per_eps = np.array([hist[mode][t]["adv_accuracy"] for t in epsilon_grid]) #makes sure the ordering matches the one of epsilon_grid
+        auc = np.trapezoid(adv_accuracies_per_eps, x=epsilon_grid)
+        hist_auc[mode]=float(auc)
+    
+    #normalized_auc = auc / (epsilons[-1] - epsilons[0])
+    return hist_auc
+
+
+def visualize_adv_examples(hist, descr):
+    #clean examples are the same for all training modes
+
+    training_modes = list(hist.keys())
+    clean = hist[training_modes[0]]["clean"] #clean are the same for all training modes
+    labels = hist[training_modes[0]]["true_labels"]
+    n = len(clean)
+
+    fig, axes = plt.subplots(n, len(training_modes)+1, squeeze=False)
+    axes[0, 0].set_title(f"Original {labels[0]}", fontsize=12, fontweight="bold")
+
+    for j, mode in enumerate(training_modes):
+        temp_lbl = hist[mode]["predicted_labels"][0]
+        axes[0, j+1].set_title(f"adv example {mode} {temp_lbl}", fontsize=12, fontweight="bold")
+
+    for i in range(n):
+        x_clean = clean[i]
+
+        if x_clean.shape[0] == 1:
+            x_clean = x_clean.squeeze(0)
+            cmap = "gray"
         else:
-            
-            layers.append(nn.Linear(input_size, output_size))
+            x_clean = x_clean.permute(1, 2, 0)
+            cmap = None
+
+        axes[i,0].imshow(x_clean, cmap=cmap)
+        if i!=0:
+            axes[i,0].set_title(f"{labels[i]}")
+
+        axes[i,0].axis("off")
+
+        for j, mode in enumerate(training_modes):
+            x_adv = hist[mode]["adv"][i]
+            pred = hist[mode]["predicted_labels"][i]
         
-        self.linear_relu_stack = nn.Sequential(*layers)
 
-    def forward(self, x):
-        x = self.flatten(x)
-        output = self.linear_relu_stack(x)
-        return output
-
+            if x_adv.shape[0] == 1:
+                x_adv = x_adv.squeeze(0)
+            else:
+                x_adv = x_adv.permute(1, 2, 0)
 
 
+            axes[i, j+1].imshow(x_adv, cmap=cmap)
+
+            if i!=0:
+                axes[i, j+1].set_title(f"{pred}")
+
+            axes[i,j+1].axis("off")
 
 
-def load_split_from_csv(save_path, split_name, model_id):
-    save_path = Path(save_path)
+    fig.suptitle(descr, fontsize=14)
+    plt.tight_layout()
+    plt.show()
 
-    x_file = save_path / f"X_{split_name}.csv"
-    y_file = save_path / f"Y_{split_name}.csv"
-    tr_file = save_path / f"F_{split_name}_{model_id}.csv"
-    utr_file = save_path / f"F_un_{split_name}_{model_id}.csv"
 
-    X = pd.read_csv(x_file, header=None).values
-    Y = pd.read_csv(y_file, header=None).values
-    F = pd.read_csv(tr_file, header=None).values
-    F_un = pd.read_csv(utr_file, header=None).values
 
-    return X, Y, F, F_un
+def export_adv_examples(hist, output_dir):
+    #exports for tikz related to visualize_adv_examples plot
+    #figures/clean_i.png, [mode]_i.png  (where [mode] is the value in training_modes)
+
+    #clean_i.png is the original observation 
+    #[mode]_i.png is the resulting adversarial example for clean_i.png, coming from the specific model (training mode)
+
+    os.makedirs(output_dir, exist_ok=True)
+    training_modes = list(hist.keys())
+    clean = hist[training_modes[0]]["clean"] #clean are the same for all training modes
+    true_labels = hist[training_modes[0]]["true_labels"]
+
+    def to_list(x):
+        # plain ints from tensors / numpy arrays / lists
+        return [v.item() if hasattr(v, "item") else v for v in x]
+    
+    #labels = hist[training_modes[0]]["true_labels"]
+    lbls = {"true": to_list(true_labels)}
+
+    for i, img in enumerate(clean):
+            save_image(img, f"{output_dir}/clean_{i}.png")
+
+    for mode in training_modes:
+        lbls[mode] = to_list(hist[mode]["predicted_labels"])
+
+        for i, img in enumerate(hist[mode]["adv"]):
+            save_image(img,f"{output_dir}/{mode}_{i}.png")
+
+    #df has row with index of obs (i) and true label (i.e. label of clean) and predicted labels for each training mode
+    df = pd.DataFrame.from_dict(lbls)
+    df.index.name="obs"
+    df.to_csv(os.path.join(output_dir, "labels.csv"))
+   
+
+def export_adv_examples_tikz(hist, descr="Adversarial examples",image_dir="figures", image_width="2cm",row_spacing="2.8cm", col_spacing="2.7cm"):
+    #the .tex  will be placed inside the image_dir folder...
+    title_y = "-0.5cm"
+    training_modes = list(hist.keys())
+    clean = hist[training_modes[0]]["clean"]
+    true_labels = hist[training_modes[0]]["true_labels"]
+    image_dir = Path(image_dir)
+    image_dir.mkdir(parents=True, exist_ok=True)
+    output_file = image_dir / "adv_grid.tex"
+
+    n = len(clean)
+
+    def to_list(x):
+        return [v.item() if hasattr(v, "item") else v for v in x]
+
+    true_labels = to_list(true_labels)
+
+    predicted_labels = {mode: to_list(hist[mode]["predicted_labels"]) for mode in training_modes}
+
+    def latex_escape(s):
+        replacements = {
+            "\\": r"\textbackslash{}",
+            "&": r"\&",
+            "%": r"\%",
+            "$": r"\$",
+            "#": r"\#",
+            "_": r"\_",
+            "{": r"\{",
+            "}": r"\}",
+            "~": r"\textasciitilde{}",
+            "^": r"\textasciicircum{}",
+        }
+        return "".join(replacements.get(c, c) for c in str(s))
+
+    lines = []
+    lines.append(r"\begin{figure}[htbp]")
+    lines.append(r"\centering")
+    lines.append(r"\begin{tikzpicture}")
+    lines.append(r"\tikzset{img/.style={inner sep=0pt, outer sep=0pt}}")
+
+
+
+    lines.append(rf"\node[font=\bfseries\small] at (0,{title_y}) {{original}};")
+
+
+
+    for j, mode in enumerate(training_modes):
+        x = f"{j+1}*{col_spacing}"
+        lines.append(
+            rf"\node[font=\bfseries\small] at ({x}, {title_y}) "
+            rf"{{{latex_escape(mode)}}};"
+        )
+
+    for i in range(n):
+
+        y = f"-{i+1}*{row_spacing}"
+
+        clean_path = image_dir/f"clean_{i}.png"
+
+        lines.append(
+            rf"\node[img,anchor=north] at (0,{y}) "
+            rf"{{\includegraphics[width={image_width}]"
+            rf"{{{clean_path}}}}};"
+        )
+
+        lines.append(
+            rf"\node[font=\small] at (0,{y}-2.15cm) "
+            rf"{{True: {latex_escape(true_labels[i])}}};"
+        )
+
+        for j, mode in enumerate(training_modes):
+
+            x = f"{j+1}*{col_spacing}"
+
+            adv_path = image_dir/f"{mode}_{i}.png"
+            pred = predicted_labels[mode][i]
+
+            lines.append(
+                rf"\node[img,anchor=north] at ({x},{y}) "
+                rf"{{\includegraphics[width={image_width}]"
+                rf"{{{adv_path}}}}};"
+            )
+
+            # Predicted label
+            lines.append(
+                rf"\node[font=\small] at ({x},{y}-2.15cm) "
+                rf"{{Pred: {latex_escape(pred)}}};"
+            )
+
+    lines.append(r"\end{tikzpicture}")
+
+    lines.append(rf"\caption{{{latex_escape(descr)}}}")
+    lines.append(r"\label{fig:adv_examples}")
+    lines.append(r"\end{figure}")
+
+
+
+    with open(output_file, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+
+    print(f"TikZ figure exported to: {output_file}")
+
+
+
+
+def visualize_robustness_curve(hist, epsilon_grid, descr):
+    plt.figure(figsize=(8, 5))
+    training_modes = list(hist.keys())
+    colors = plt.cm.tab10(np.linspace(0, 1, len(training_modes)))
+    
+
+    for mode, color in zip(training_modes, colors):
+        adv_accuracies_per_eps = np.array([hist[mode][t]["adv_accuracy"] for t in epsilon_grid]) #makes sure the ordering matches the one of epsilon_te_grid
+
+        plt.plot(epsilon_grid,adv_accuracies_per_eps,color=color,marker="o",linestyle="-",label=f"{mode}")
+
+
+    plt.xlabel(r"Perturbation budget")
+    plt.ylabel("Adversarial accuracy")
+    plt.title(f"Robustness curves {descr}")
+    plt.legend()
+    plt.grid(True, alpha=0.3)
+    plt.tight_layout()
+    plt.show()
+    plt.close()
+
+
+
+
+
+def export_robustness_curve(hist, epsilon_grid, descr, output_dir):
+    training_modes = list(hist.keys())
+    data = {"epsilon": epsilon_grid}
+    for mode in training_modes:
+        adv_accuracies = np.array([
+            hist[mode][t]["adv_accuracy"] for t in epsilon_grid
+        ])
+
+        data[mode] = adv_accuracies
+
+    df = pd.DataFrame(data)
+
+  
+    csv_path = output_dir / "robustness_curve.csv"
+    df.to_csv(csv_path, index=False)
+
+    hist_auc = compute_robustness_auc(hist, epsilon_grid)
+
+    add_auc_descr = " ".join(f"AUC for {mode} is {hist_auc[mode]}" for mode in training_modes)
+
+    color_palette = [
+        "blue",
+        "red",
+        "green!60!black",
+        "orange",
+        "violet",
+        "cyan!70!black",
+        "black",
+        "magenta"
+    ]
+
+    colors = {
+        mode: color_palette[i % len(color_palette)]
+        for i, mode in enumerate(training_modes)
+    }
+
+    tex_path = output_dir / "robustness_curve.tex"
+
+    
+
+    with open(tex_path, "w") as f:
+
+        f.write(r"""
+        \begin{figure}[ht]
+            \centering
+            \begin{tikzpicture}
+            \begin{axis}[
+                width=12cm,
+                height=7cm,
+                xlabel={Perturbation budget},
+                ylabel={Adversarial accuracy},
+                grid=major,
+                legend pos=south west,
+                ymin=0,
+                ymax=1,
+            ]
+        """)
+
+        for mode in training_modes:
+
+            color = colors[mode]
+
+            f.write(r"""
+                \addplot[
+                    color=""" + color + r""",
+                    mark=*,
+                    solid,
+                    thick
+                ]
+                table[
+                    x=epsilon,
+                    y=""" + mode + r""",
+                    col sep=comma
+                ] {""" + f"{csv_path}" + r"""};
+
+                \addlegendentry{""" + mode + r"""}
+            """)
+
+        f.write(r"""
+            \end{axis}
+            \end{tikzpicture}
+
+            \caption{Robustness curves """ + descr +" "+add_auc_descr+ r""".}
+            \label{fig:robustness_""" + descr.replace(" ", "_") + r"""}
+
+        \end{figure}
+        """)
+
+    print(f"CSV exported to: {csv_path}")
+    print(f"LaTeX exported to: {tex_path}")
+
+
+
+
+def export_moc_curve(hist_moc_union, epsilon_union_grid, descr, output_dir):
+
+    training_modes = list(hist_moc_union.keys())
+    data = {"epsilon": epsilon_union_grid}
+
+    for mode in training_modes:
+        moc_values = np.array(hist_moc_union[mode])
+        data[mode] = moc_values
+
+    df = pd.DataFrame(data)
+
+    csv_path = output_dir / "moc_curve.csv"
+    df.to_csv(csv_path, index=False)
+
+    color_palette = [
+        "blue",
+        "red",
+        "green!60!black",
+        "orange",
+        "violet",
+        "cyan!70!black",
+        "black",
+        "magenta"
+    ]
+
+    colors = {
+        mode: color_palette[i % len(color_palette)]
+        for i, mode in enumerate(training_modes)
+    }
+
+
+    tex_path = output_dir / "moc_curve.tex"
+
+    with open(tex_path, "w") as f:
+
+        f.write(r"""
+        \begin{figure}[ht]
+            \centering
+            \begin{tikzpicture}
+            \begin{axis}[
+                width=12cm,
+                height=7cm,
+                xlabel={Perturbation budget},
+                ylabel={MOC},
+                grid=major,
+                legend pos=south west,
+            ]
+        """)
+
+        for mode in training_modes:
+
+            color = colors[mode]
+
+            f.write(r"""
+                \addplot[
+                    color=""" + color + r""",
+                    mark=*,
+                    solid,
+                    thick
+                ]
+                table[
+                    x=epsilon,
+                    y=""" + mode + r""",
+                    col sep=comma
+                ] {""" + f"{csv_path}" + r"""};
+
+                \addlegendentry{""" + mode + r"""}
+            """)
+
+        f.write(r"""
+            \end{axis}
+            \end{tikzpicture}
+
+            \caption{MOC curves """ + descr + r""".}
+            \label{fig:moc_""" + descr.replace(" ", "_") + r"""}
+
+        \end{figure}
+        """)
+
+    print(f"CSV exported to: {csv_path}")
+    print(f"LaTeX exported to: {tex_path}")
+
+
+
+def export_metric_table(hist_train, hist_test, epsilon_tr_grid, epsilon_te_grid, robustness_gap, generalization_gap, output_dir):
+    training_modes = list(hist_train.keys())
+    df_train = pd.DataFrame.from_dict(hist_train, orient="index")
+    df_train.index.name = "training_mode"
+
+
+    metrics = {}
+
+    for mode in training_modes:
+        metrics[mode] = {
+            "Robustness gap": round(robustness_gap[mode][0], 4), #this is computed at epsilon_tr
+            "Generalization gap": round(generalization_gap[mode][0], 4), 
+            "Clean accuracy (train)":  round(hist_train[mode]["clean_accuracy"], 4) , 
+            "Clean accuracy (test)": round(hist_test[mode][epsilon_te_grid[0]]["clean_accuracy"], 4), #same for all t
+        }
+        
+
+    df = pd.DataFrame(metrics)
+    latex_table = df.to_latex(
+    float_format="%.4f",
+    caption=f"epsilon_tr is {epsilon_tr_grid[-1]}, epsilon_te is {epsilon_te_grid[-1]}",
+    label=f"tab:metrics",
+    bold_rows=False,
+    escape=True
+    )
+
+    filename = f"metrics_.tex"
+    with open(os.path.join(output_dir, filename), "w") as f:
+        f.write(latex_table)
