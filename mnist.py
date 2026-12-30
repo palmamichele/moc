@@ -201,6 +201,8 @@ for mode, params in training_modes.items():
     clean_loss_te, clean_accuracy_te, _,_,_,_ = compute_adv_values(model, test_loader, 0, criterion, dx, learning_rate, clipping_f, device) #they do not change if we retrain the model on multiple subsequent perturbation (for adv training) (models are fixed after training...)
     print(f"clean_loss_te: {clean_loss_te}")
     logger.info(f"clean_loss_te: {clean_loss_te}")
+    print(f"clean_accuracy_te: {clean_accuracy_te}")
+    logger.info(f"clean_accuracy_te: {clean_accuracy_te}")
 
     for t in epsilon_te_grid:
         hist_test[mode][t] = {}

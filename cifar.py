@@ -183,6 +183,8 @@ for mode, params in training_modes.items():
     clean_loss_tr, clean_accuracy_tr, _, _, _, _  = compute_adv_values(model, train_loader, 0, criterion, dx, learning_rate, clipping_f, device) 
     adv_loss_tr, adv_accuracy_tr,_, _, _, _ = compute_adv_values(model, train_loader, epsilon_tr, criterion, dx, learning_rate, clipping_f, device) 
 
+    print(f"clean_loss_tr: {clean_loss_tr}")
+    print(f"adv_loss_tr (at {epsilon_tr}) : {adv_loss_tr}")
     logger.info(f"clean_loss_tr: {clean_loss_tr}")
     logger.info(f"adv_loss_tr (at {epsilon_tr}) : {adv_loss_tr}")
 
@@ -198,8 +200,10 @@ for mode, params in training_modes.items():
     #hist_train[mode]["moc_t_value"] = epsilon_tr #will always be epsilon_tr 
 
     clean_loss_te, clean_accuracy_te, _,_,_,_ = compute_adv_values(model, test_loader, 0, criterion, dx, learning_rate, clipping_f, device) #they do not change if we retrain the model on multiple subsequent perturbation (for adv training) (models are fixed after training...)
-
+    print(f"clean_loss_te: {clean_loss_te}")
     logger.info(f"clean_loss_te: {clean_loss_te}")
+    print(f"clean_accuracy_te: {clean_accuracy_te}")
+    logger.info(f"clean_accuracy_te: {clean_accuracy_te}")
 
     for t in epsilon_te_grid:
         hist_test[mode][t] = {}
@@ -239,7 +243,7 @@ for mode, params in training_modes.items():
 
 
 #visualize_adv_examples(hist_visualization_tr, f"training set, epsilon={epsilon_tr}") 
-visualize_adv_examples(hist_visualization_te, f"test set, epsilon={epsilon_te}") 
+#visualize_adv_examples(hist_visualization_te, f"test set, epsilon={epsilon_te}") 
 export_adv_examples(hist_visualization_te, folder_path/f"test_figures_{str(epsilon_te)}")
 export_adv_examples_tikz(hist_visualization_te, descr=f"Adversarial examples under dx {dx} and dy {args.dy_string} at {str(epsilon_te)}", image_dir=folder_path/f"test_figures_{str(epsilon_te)}")
 
@@ -248,7 +252,7 @@ export_adv_examples_tikz(hist_visualization_te, descr=f"Adversarial examples und
 
 
 #compute accuracy under robustness curve using hist_test, and plot accuracy at epsilon across models
-visualize_robustness_curve(hist_test, epsilon_te_grid, "test set")
+#visualize_robustness_curve(hist_test, epsilon_te_grid, "test set")
 export_robustness_curve(hist_test, epsilon_te_grid, f"test set under dx {dx} and dy {args.dy_string}", folder_path)
 export_metric_table(hist_train, hist_test, epsilon_tr_grid, epsilon_te_grid, robustness_gap, generalization_gap, f"under dx {dx} and dy {args.dy_string}", folder_path)
 
@@ -266,8 +270,8 @@ logger.info(f"criterion: {criterion}")
 logger.info(f"epsilon_tr_grid: {epsilon_tr_grid}")
 logger.info(f"epsilon_te_grid: {epsilon_te_grid}")
 logger.info(f"epsilon_union_grid: {epsilon_union_grid}")
-logger.info(f"myTransform: {mytransform}")
-
+logger.info(f"trainTransform: {train_transform}")
+logger.info(f"testTransform: {test_transform}")
 
 logger.info("TRAIN LOADER CONFIGURATION:")
 logger.info(f"Dataset: {type(train_loader.dataset).__name__}")
