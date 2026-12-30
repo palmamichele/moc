@@ -1,0 +1,20 @@
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+\tikzset{img/.style={inner sep=0pt, outer sep=0pt}}
+\node[font=\bfseries\small] at (0,-0.5cm) {original};
+\node[font=\bfseries\small] at (1*2.7cm, -0.5cm) {vanilla};
+\node[font=\bfseries\small] at (2*2.7cm, -0.5cm) {adv};
+\node[font=\bfseries\small] at (3*2.7cm, -0.5cm) {mocreg};
+\node[img,anchor=north] at (0,-1*2.8cm) {\includegraphics[width=2cm]{experiments/mnist512_Linf_linf_distance_5/test_figures_0.15/clean_0.png}};
+\node[font=\small] at (0,-1*2.8cm-2.15cm) {True: 7};
+\node[img,anchor=north] at (1*2.7cm,-1*2.8cm) {\includegraphics[width=2cm]{experiments/mnist512_Linf_linf_distance_5/test_figures_0.15/vanilla_0.png}};
+\node[font=\small] at (1*2.7cm,-1*2.8cm-2.15cm) {Pred: 2};
+\node[img,anchor=north] at (2*2.7cm,-1*2.8cm) {\includegraphics[width=2cm]{experiments/mnist512_Linf_linf_distance_5/test_figures_0.15/adv_0.png}};
+\node[font=\small] at (2*2.7cm,-1*2.8cm-2.15cm) {Pred: 2};
+\node[img,anchor=north] at (3*2.7cm,-1*2.8cm) {\includegraphics[width=2cm]{experiments/mnist512_Linf_linf_distance_5/test_figures_0.15/mocreg_0.png}};
+\node[font=\small] at (3*2.7cm,-1*2.8cm-2.15cm) {Pred: 7};
+\end{tikzpicture}
+\caption{Adversarial examples under dx Linf and dy Linf at 0.15}
+\label{fig:adv_examples}
+\end{figure}

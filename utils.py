@@ -520,7 +520,7 @@ def export_moc_curve(hist_moc_union, epsilon_union_grid, descr, output_dir):
 
 
 
-def export_metric_table(hist_train, hist_test, epsilon_tr_grid, epsilon_te_grid, robustness_gap, generalization_gap, output_dir):
+def export_metric_table(hist_train, hist_test, epsilon_tr_grid, epsilon_te_grid, robustness_gap, generalization_gap, descr, output_dir):
     training_modes = list(hist_train.keys())
     df_train = pd.DataFrame.from_dict(hist_train, orient="index")
     df_train.index.name = "training_mode"
@@ -540,7 +540,7 @@ def export_metric_table(hist_train, hist_test, epsilon_tr_grid, epsilon_te_grid,
     df = pd.DataFrame(metrics)
     latex_table = df.to_latex(
     float_format="%.4f",
-    caption=f"epsilon_tr is {epsilon_tr_grid[-1]}, epsilon_te is {epsilon_te_grid[-1]}",
+    caption=f"epsilon tr is {epsilon_tr_grid[-1]}, epsilon te is {epsilon_te_grid[-1]} {descr} ",
     label=f"tab:metrics",
     bold_rows=False,
     escape=True

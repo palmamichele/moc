@@ -98,7 +98,8 @@ epsilon_tr_grid = np.linspace(starting_epsilon_tr, epsilon_tr, nbins_tr)
 #grid for test
 epsilon_te_grid = np.linspace(epsilon_tr, epsilon_te, nbins_te)
 
-epsilon_union_grid = np.union1d(epsilon_tr_grid, epsilon_te_grid)
+epsilon_union_grid = epsilon_te_grid
+
 
 training_modes = {
     "vanilla": {"lambda_c": 0, "a": 0},
@@ -124,8 +125,8 @@ train_dataset = datasets.MNIST(root=str(save_path), train=True, download=True, t
 test_dataset = datasets.MNIST(root=str(save_path), train=False, download=True, transform=mytransform)
 union_dataset = ConcatDataset([train_dataset, test_dataset])
 
-
-train_loader =  DataLoader(train_dataset, batch_size=batch_size, shuffle=True, drop_last=False)
+loader_gen = torch.Generator()
+train_loader =  DataLoader(train_dataset, batch_size=batch_size, shuffle=True, drop_last=False, generator=loader_gen)
 test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False, drop_last=False)
 union_loader = DataLoader(union_dataset, batch_size=batch_size, shuffle=False, drop_last=False)
 
@@ -145,6 +146,8 @@ base_model = Net().to(device)
 for mode, params in training_modes.items():
     print(f"mode: {mode}")
     logger.info(f"mode: {mode}")
+    loader_gen.manual_seed(seed)   #same batch order in every mode
+    torch.manual_seed(seed)   
 
     lambda_c = params["lambda_c"]
     a = params["a"]
@@ -171,12 +174,16 @@ for mode, params in training_modes.items():
         
         print(f"Epoch {epoch+1}, Loss: {epoch_loss/total_samples:.4f}")
         logger.info(f"Epoch {epoch+1}, Loss: {epoch_loss/total_samples:.4f}")
+
     
+    torch.manual_seed(seed)        #same PGD starts in the evaluation of every mode
     #all training quantities are computed after (last) training (and at the end of all epochs), at the common reference value for adv training: epsilon_tr
     #all loss are avgs over whole reference set (either train or test), not an avg of the avg value coming from mini batch 
     clean_loss_tr, clean_accuracy_tr, _, _, _, _  = compute_adv_values(model, train_loader, 0, criterion, dx, learning_rate, clipping_f, device) 
     adv_loss_tr, adv_accuracy_tr,_, _, _, _ = compute_adv_values(model, train_loader, epsilon_tr, criterion, dx, learning_rate, clipping_f, device) 
 
+    print(f"clean_loss_tr: {clean_loss_tr}")
+    print(f"adv_loss_tr (at {epsilon_tr}) : {adv_loss_tr}")
     logger.info(f"clean_loss_tr: {clean_loss_tr}")
     logger.info(f"adv_loss_tr (at {epsilon_tr}) : {adv_loss_tr}")
 
@@ -192,7 +199,7 @@ for mode, params in training_modes.items():
     #hist_train[mode]["moc_t_value"] = epsilon_tr #will always be epsilon_tr 
 
     clean_loss_te, clean_accuracy_te, _,_,_,_ = compute_adv_values(model, test_loader, 0, criterion, dx, learning_rate, clipping_f, device) #they do not change if we retrain the model on multiple subsequent perturbation (for adv training) (models are fixed after training...)
-
+    print(f"clean_loss_te: {clean_loss_te}")
     logger.info(f"clean_loss_te: {clean_loss_te}")
 
     for t in epsilon_te_grid:
@@ -218,7 +225,9 @@ for mode, params in training_modes.items():
 
     logger.info(f"adv_loss_te (at {epsilon_te_grid[0]}): {hist_test[mode][epsilon_te_grid[0]]['adv_loss'] }")
 
-    moc, _ = compute_moc(epsilon_union_grid, model, union_loader, dx, dy, learning_rate, clipping_f, device)
+    print(f"adv_loss_te (at {epsilon_te_grid[0]}): {hist_test[mode][epsilon_te_grid[0]]['adv_loss'] }")
+    
+    moc, _ = compute_moc(epsilon_union_grid, model, union_loader, dx, dy, learning_rate, clipping_f, device) #union
 
     hist_moc_union[mode]=moc
 
@@ -233,18 +242,18 @@ for mode, params in training_modes.items():
 
 
 #visualize_adv_examples(hist_visualization_tr, f"training set, epsilon={epsilon_tr}") 
-visualize_adv_examples(hist_visualization_te, f"test set, epsilon={epsilon_te}") 
+#visualize_adv_examples(hist_visualization_te, f"test set, epsilon={epsilon_te}") 
 export_adv_examples(hist_visualization_te, folder_path/f"test_figures_{str(epsilon_te)}")
-export_adv_examples_tikz(hist_visualization_te, image_dir=folder_path/f"test_figures_{str(epsilon_te)}")
+export_adv_examples_tikz(hist_visualization_te, descr=f"Adversarial examples under dx {dx} and dy {args.dy_string} at {str(epsilon_te)}", image_dir=folder_path/f"test_figures_{str(epsilon_te)}")
 
 #compute_metric_table()export_metric_table(hist_train, hist_test, epsilon_te_grid, robustness_gap, generalization_gap, output_dir):
 #export this on disk, and generate related tikz file...
 
 
 #compute accuracy under robustness curve using hist_test, and plot accuracy at epsilon across models
-visualize_robustness_curve(hist_test, epsilon_te_grid, "test set")
-export_robustness_curve(hist_test, epsilon_te_grid, "test set", folder_path)
-export_metric_table(hist_train, hist_test, epsilon_tr_grid, epsilon_te_grid, robustness_gap, generalization_gap, folder_path)
+#visualize_robustness_curve(hist_test, epsilon_te_grid, "test set")
+export_robustness_curve(hist_test, epsilon_te_grid, f"test set under dx {dx} and dy {args.dy_string}", folder_path)
+export_metric_table(hist_train, hist_test, epsilon_tr_grid, epsilon_te_grid, robustness_gap, generalization_gap, f"under dx {dx} and dy {args.dy_string}", folder_path)
 
 logger.info(f"Dataset: {dataset_name}")
 logger.info(f"Device: {device}")
@@ -289,7 +298,7 @@ logger.info(f"Pin memory: {union_loader.pin_memory}")
 
 
 #visualize moc on the full dataset (train union test)
-export_moc_curve(hist_moc_union, epsilon_union_grid, "union set", folder_path) #alt, compute on test set...
+export_moc_curve(hist_moc_union, epsilon_union_grid, f"union set under dx {dx} and dy {args.dy_string}", folder_path) #on union set...
 
 
 

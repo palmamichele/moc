@@ -1,7 +1,8 @@
 import torch
+import torch.nn as nn
 import copy
 import numpy as np
-
+from contextlib import contextmanager
 
 
 def project_linf(x, a, epsilon):
@@ -103,7 +104,7 @@ def moc_regularizer(t_values, f, xb, dx, dy, learning_rate, clipping_f):
 
 
     omega_values = []
-
+   
     clean_output = f(xb)
     yb= clean_output.detach()
 
@@ -114,7 +115,7 @@ def moc_regularizer(t_values, f, xb, dx, dy, learning_rate, clipping_f):
         #during PGD, f_theta(x) is fixed.
 
         _, delta = pgd_m(t, f, xb, yb, dx, dy, learning_rate, clipping_f)
-           
+        
         #treat the approximate maximizer as fixed for the outer derivative.
         delta = delta.detach()
 
@@ -153,7 +154,7 @@ def linf_distance(x,y):
     diff = x - y
     return diff.flatten(1).norm(p=float('inf'), dim=1)
 
-def pgd_m(t,f,x,z,dx, dy,step_size, clipping_f=None,M=20, n_restarts=1):
+def pgd_m(t,f,x,z,dx, dy,step_size, clipping_f=None,M=15, n_restarts=1):
     """
     x: a batch of datapoints assumed to be in set S. independence assumption of obs in the batch
     
@@ -313,24 +314,27 @@ def compute_moc(t_values, f, loader, dx, dy, learning_rate, clipping_f, device):
     was_training = f.training 
     f.eval()   
 
-    moc_values = []
-    prev_moc=0
+    moc_values = [torch.tensor(0.0, device=device) for _ in t_values]
 
-    for t in t_values:
-        moc_value = 0
+    for xb, _ in loader:
 
-        for xb, _ in loader:
-
-            xb = xb.to(device)
-            yb = f(xb)  #compute the function's output
+        xb = xb.to(device)
+        with torch.no_grad():
+            yb = f(xb)
             yb = yb.to(device)
 
-            mx, _ = pgd_m(t, f, xb, yb, dx, dy, learning_rate, clipping_f)
-            moc_value = max(moc_value, mx.max().item())
+        for i, t in enumerate(t_values):
 
-        moc_value = max(prev_moc, moc_value)
-        moc_values.append(moc_value)
-        prev_moc = moc_value 
+            mx, _ = pgd_m(t, f, xb, yb, dx, dy, learning_rate, clipping_f)
+            moc_values[i] = max(moc_values[i], mx.detach().max())
+
+    moc_values = torch.stack(moc_values).cpu().tolist()
+
+    #enforce monotonicity
+    for i in range(1, len(moc_values)):
+        moc_values[i] = max(moc_values[i], moc_values[i-1])
+
+   
 
     #notice that with the mini batch approach (of size B) we get same result as computing moc with batch size = len(trainingset)
     # (thanks to max across all batch results), AS LONG AS drop_last=False in the dataloader
@@ -352,14 +356,14 @@ def mocreg_training(model, train_loader, epsilon_tr_grid, lambda_c, a, optimizer
     #determines the training mode (vanilla, adv training, mocreg)
     model.train()
 
-    train_loss = 0.0
+    train_loss = torch.zeros((), device=device)
     total_samples = 0
     perform_moc_reg = True
 
     if lambda_c == 0:
         perform_moc_reg = False
 
-
+    attack_criterion = per_example(criterion)
     for xb, yb in train_loader:
 
         xb = xb.to(device)
@@ -368,7 +372,7 @@ def mocreg_training(model, train_loader, epsilon_tr_grid, lambda_c, a, optimizer
         optimizer.zero_grad()
         
         #compute m(a)_{model, x, y, criterion} (generate adv examples for the batch)
-        _, deltas = pgd_m(a,model,xb,yb,dx, per_example(criterion),learning_rate, clipping_f)
+        _, deltas = pgd_m(a,model,xb,yb,dx, attack_criterion,learning_rate, clipping_f)
 
         adv_input = xb + deltas
         outputs = model(adv_input)
@@ -384,10 +388,12 @@ def mocreg_training(model, train_loader, epsilon_tr_grid, lambda_c, a, optimizer
      
         
         loss.backward()
-        train_loss +=loss.item() * xb.size(0)
-        total_samples += xb.size(0)
         optimizer.step()
+
+        train_loss += loss.detach() * xb.size(0)
+        total_samples += xb.size(0)
+
     model.eval()
 
     #it returns the possibility to compute the avg loss across the entire dataset, rather than just returning the loss from the mini-batch.
-    return train_loss, total_samples
+    return train_loss.item(), total_samples
