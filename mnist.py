@@ -29,6 +29,7 @@ dx = args.dx
 clipping_f = args.clipping_f
 batch_size = args.batch_size
 momentum = args.momentum
+step_size_pgd = args.step_size_pgd
 
 
 assert epsilon_te>= epsilon_tr
@@ -170,7 +171,7 @@ for mode, params in training_modes.items():
 
         #for the other modes (vanilla -> no sense to train further, mocreg-> already performs training on the whole epsilon_tr_grid) 
         #notice that epsilon_tr_grid will only be used whenever lambda_c \neq 0
-        epoch_loss, total_samples = mocreg_training(model, train_loader, epsilon_tr_grid, lambda_c, a, optimizer, criterion, dx, dy, learning_rate, clipping_f, device)
+        epoch_loss, total_samples = mocreg_training(model, train_loader, epsilon_tr_grid, lambda_c, a, optimizer, criterion, dx, dy, step_size_pgd, clipping_f, device)
         
         print(f"Epoch {epoch+1}, Loss: {epoch_loss/total_samples:.4f}")
         logger.info(f"Epoch {epoch+1}, Loss: {epoch_loss/total_samples:.4f}")
@@ -179,8 +180,8 @@ for mode, params in training_modes.items():
     torch.manual_seed(seed)        #same PGD starts in the evaluation of every mode
     #all training quantities are computed after (last) training (and at the end of all epochs), at the common reference value for adv training: epsilon_tr
     #all loss are avgs over whole reference set (either train or test), not an avg of the avg value coming from mini batch 
-    clean_loss_tr, clean_accuracy_tr, _, _, _, _  = compute_adv_values(model, train_loader, 0, criterion, dx, learning_rate, clipping_f, device) 
-    adv_loss_tr, adv_accuracy_tr,_, _, _, _ = compute_adv_values(model, train_loader, epsilon_tr, criterion, dx, learning_rate, clipping_f, device) 
+    clean_loss_tr, clean_accuracy_tr, _, _, _, _  = compute_adv_values(model, train_loader, 0, criterion, dx, step_size_pgd, clipping_f, device) 
+    adv_loss_tr, adv_accuracy_tr,_, _, _, _ = compute_adv_values(model, train_loader, epsilon_tr, criterion, dx, step_size_pgd, clipping_f, device) 
 
     print(f"clean_loss_tr: {clean_loss_tr}")
     print(f"adv_loss_tr (at {epsilon_tr}) : {adv_loss_tr}")
@@ -198,7 +199,7 @@ for mode, params in training_modes.items():
     hist_train[mode]["adv_accuracy"] = adv_accuracy_tr
     #hist_train[mode]["moc_t_value"] = epsilon_tr #will always be epsilon_tr 
 
-    clean_loss_te, clean_accuracy_te, _,_,_,_ = compute_adv_values(model, test_loader, 0, criterion, dx, learning_rate, clipping_f, device) #they do not change if we retrain the model on multiple subsequent perturbation (for adv training) (models are fixed after training...)
+    clean_loss_te, clean_accuracy_te, _,_,_,_ = compute_adv_values(model, test_loader, 0, criterion, dx, step_size_pgd, clipping_f, device) #they do not change if we retrain the model on multiple subsequent perturbation (for adv training) (models are fixed after training...)
     print(f"clean_loss_te: {clean_loss_te}")
     logger.info(f"clean_loss_te: {clean_loss_te}")
     print(f"clean_accuracy_te: {clean_accuracy_te}")
@@ -207,7 +208,7 @@ for mode, params in training_modes.items():
     for t in epsilon_te_grid:
         hist_test[mode][t] = {}
 
-        adv_loss_te, adv_accuracy_te, clean_examples_te, adv_examples_te, true_labels_te, predicted_labels_te = compute_adv_values(model, test_loader, t, criterion, dx, learning_rate, clipping_f, device) 
+        adv_loss_te, adv_accuracy_te, clean_examples_te, adv_examples_te, true_labels_te, predicted_labels_te = compute_adv_values(model, test_loader, t, criterion, dx, step_size_pgd, clipping_f, device) 
         #moc, _ = compute_moc([t], model, test_loader, dx, dy, learning_rate, clipping_f, device)  #shall be more efficient to use the whole epsilon_te_grid??
 
        
@@ -229,7 +230,7 @@ for mode, params in training_modes.items():
 
     print(f"adv_loss_te (at {epsilon_te_grid[0]}): {hist_test[mode][epsilon_te_grid[0]]['adv_loss'] }")
     
-    moc, _ = compute_moc(epsilon_union_grid, model, union_loader, dx, dy, learning_rate, clipping_f, device) #union
+    moc, _ = compute_moc(epsilon_union_grid, model, union_loader, dx, dy, step_size_pgd, clipping_f, device) #union
 
     hist_moc_union[mode]=moc
 

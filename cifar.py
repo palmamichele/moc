@@ -120,13 +120,13 @@ hist_visualization_te = {mode: {} for mode in training_modes}
 ####START SCRIPT SPECIFIC 
 test_transform = transforms.Compose([transforms.ToTensor()]) 
 
-train_transform = transforms.Compose([
-    transforms.RandomCrop(32, padding=4),
-    transforms.RandomHorizontalFlip(),
-    transforms.ToTensor()
-])
+# train_transform = transforms.Compose([  #to not mix input distr when computing genGAP
+#     transforms.RandomCrop(32, padding=4),
+#     transforms.RandomHorizontalFlip(),
+#     transforms.ToTensor()
+# ])
 
-train_dataset = datasets.CIFAR10(root=str(save_path), train=True, download=True, transform=train_transform)
+train_dataset = datasets.CIFAR10(root=str(save_path), train=True, download=True, transform=test_transform)
 test_dataset = datasets.CIFAR10(root=str(save_path), train=False, download=True, transform=test_transform)
 union_dataset = ConcatDataset([train_dataset, test_dataset])
 

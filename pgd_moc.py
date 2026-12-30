@@ -93,7 +93,7 @@ def initialize_perturbation(x,t, norm):
 
 
 
-def moc_regularizer(t_values, f, xb, dx, dy, learning_rate, clipping_f):
+def moc_regularizer(t_values, f, xb, dx, dy, step_size_pgd, clipping_f):
        
     """
     Compute a differentiable approximation of sum_t omega_theta(t) for current minibatch
@@ -114,7 +114,7 @@ def moc_regularizer(t_values, f, xb, dx, dy, learning_rate, clipping_f):
 
         #during PGD, f_theta(x) is fixed.
 
-        _, delta = pgd_m(t, f, xb, yb, dx, dy, learning_rate, clipping_f)
+        _, delta = pgd_m(t, f, xb, yb, dx, dy, step_size_pgd*t, clipping_f)
         
         #treat the approximate maximizer as fixed for the outer derivative.
         delta = delta.detach()
@@ -154,7 +154,7 @@ def linf_distance(x,y):
     diff = x - y
     return diff.flatten(1).norm(p=float('inf'), dim=1)
 
-def pgd_m(t,f,x,z,dx, dy,step_size, clipping_f=None,M=15, n_restarts=1):
+def pgd_m(t,f,x,z,dx, dy,step_size, clipping_f=None,M=7, n_restarts=1):
     """
     x: a batch of datapoints assumed to be in set S. independence assumption of obs in the batch
     
@@ -295,7 +295,7 @@ def pgd_m(t,f,x,z,dx, dy,step_size, clipping_f=None,M=15, n_restarts=1):
     return best_value.detach(), best_delta.detach()
 
 
-def compute_moc(t_values, f, loader, dx, dy, learning_rate, clipping_f, device):
+def compute_moc(t_values, f, loader, dx, dy, step_size_pgd, clipping_f, device):
     #nondifferentiable
     #enforces monotonicity
     #shall cost len(t_values) times the cost of (one step of) adversarial generation via PGD
@@ -325,7 +325,7 @@ def compute_moc(t_values, f, loader, dx, dy, learning_rate, clipping_f, device):
 
         for i, t in enumerate(t_values):
 
-            mx, _ = pgd_m(t, f, xb, yb, dx, dy, learning_rate, clipping_f)
+            mx, _ = pgd_m(t, f, xb, yb, dx, dy, step_size_pgd*t, clipping_f)
             moc_values[i] = max(moc_values[i], mx.detach().max())
 
     moc_values = torch.stack(moc_values).cpu().tolist()
@@ -352,7 +352,7 @@ def per_example(criterion):
     return f
 
 
-def mocreg_training(model, train_loader, epsilon_tr_grid, lambda_c, a, optimizer, criterion, dx, dy,  learning_rate, clipping_f, device):
+def mocreg_training(model, train_loader, epsilon_tr_grid, lambda_c, a, optimizer, criterion, dx, dy, step_size_pgd, clipping_f, device):
     #determines the training mode (vanilla, adv training, mocreg)
     model.train()
 
@@ -372,7 +372,7 @@ def mocreg_training(model, train_loader, epsilon_tr_grid, lambda_c, a, optimizer
         optimizer.zero_grad()
         
         #compute m(a)_{model, x, y, criterion} (generate adv examples for the batch)
-        _, deltas = pgd_m(a,model,xb,yb,dx, attack_criterion,learning_rate, clipping_f)
+        _, deltas = pgd_m(a,model,xb,yb,dx, attack_criterion,step_size_pgd*a, clipping_f)
 
         adv_input = xb + deltas
         outputs = model(adv_input)
@@ -380,7 +380,7 @@ def mocreg_training(model, train_loader, epsilon_tr_grid, lambda_c, a, optimizer
 
         if perform_moc_reg:
             #MOC regularizer only considers the observations in the current minibatch.
-            moc_loss, omega_values, t_grid = moc_regularizer(epsilon_tr_grid, model, xb, dx, dy, learning_rate, clipping_f)
+            moc_loss, omega_values, t_grid = moc_regularizer(epsilon_tr_grid, model, xb, dx, dy, step_size_pgd, clipping_f)
             loss = len(epsilon_tr_grid) * adv_loss + lambda_c * moc_loss #with len(epsilon_tr_grid) * adv_loss + lambda_c * moc_loss, moregeneralMocReg, I think, would need adjs
         else:
             loss = adv_loss

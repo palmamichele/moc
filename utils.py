@@ -19,7 +19,8 @@ def get_args():
     parser.add_argument("--num_epochs", type=int, default=10)
     parser.add_argument("--nbins_tr", type=int, default=1, help="Number of sites in the epsilon_tr grid")
     parser.add_argument("--nbins_te", type=int, default=10, help="Number of sites in the epsilon_te grid")
-    parser.add_argument("--learning_rate", type=float, default=0.05, help="Step size of GD for the network (same as PGD)")
+    parser.add_argument("--learning_rate", type=float, default=0.05, help="Step size of GD for the network ")
+    parser.add_argument("--step_size_pgd", type=float, default=0.05, help="Step size of PGD")
     parser.add_argument("--dy", type=str, default="Linf", help="Metric for MOC computation (output space)")
     parser.add_argument("--dx", type=str, default="Linf", help="Metric used in MOC and adversarial training (input space)")
     parser.add_argument("--clipping_f", type=str, default="box_clipping", help="either None or box_clipping")
@@ -56,7 +57,7 @@ def box_clipping(x):
     return torch.clamp(x, a,b)
 
 
-def compute_adv_values(model, loader, epsilon, criterion, dx, learning_rate, clipping_f, device, num_visualize=1):
+def compute_adv_values(model, loader, epsilon, criterion, dx, step_size_pgd, clipping_f, device, num_visualize=1):
     #returns in eval mode, the adversarial loss, and total number of samples seen via loader, for given perturbation budget epsilon
     #additionally it returns (some) adversarial examples and related predicted labels, and the corresponding clean version 
 
@@ -79,7 +80,7 @@ def compute_adv_values(model, loader, epsilon, criterion, dx, learning_rate, cli
         yb = yb.to(device)
 
         #generate adv examples via pgd with budget t  (according to loss_f)
-        _, deltas = pgd_m(epsilon,model,xb,yb,dx, per_example(criterion),learning_rate, clipping_f)
+        _, deltas = pgd_m(epsilon,model,xb,yb,dx, per_example(criterion),step_size_pgd*epsilon, clipping_f)
         
         adv_inputs = xb + deltas
 

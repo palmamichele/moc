@@ -11,9 +11,9 @@ PYTHON="$SCRIPT_DIR/.venv/bin/python"
 osascript <<EOF
 tell application "Terminal"
     activate
-    do script "cd '$SCRIPT_DIR' && '$PYTHON' mnist.py --seed 0 --epsilon_tr 0.4 --epsilon_te 4 --starting_epsilon_tr 0.01 --num_epochs 10 --nbins_tr 1 --nbins_te 10 --learning_rate 0.05 --dx L2 --dy L2 --clipping_f box_clipping --batch_size 512 --momentum 0" 
-    do script "cd '$SCRIPT_DIR' && '$PYTHON' mnist.py --seed 0 --epsilon_tr 0.4 --epsilon_te 4 --starting_epsilon_tr 0.01 --num_epochs 10 --nbins_tr 5 --nbins_te 10 --learning_rate 0.05 --dx L2 --dy L2 --clipping_f box_clipping --batch_size 512 --momentum 0" 
-    do script "cd '$SCRIPT_DIR' && '$PYTHON' mnist.py --seed 0 --epsilon_tr 0.01 --epsilon_te 0.15 --starting_epsilon_tr 0.01 --num_epochs 10 --nbins_tr 1 --nbins_te 10 --learning_rate 0.05 --dx Linf --dy Linf --clipping_f box_clipping --batch_size 512 --momentum 0" 
-    do script "cd '$SCRIPT_DIR' && '$PYTHON' mnist.py --seed 0 --epsilon_tr 0.01 --epsilon_te 0.15 --starting_epsilon_tr 0.01 --num_epochs 10 --nbins_tr 5 --nbins_te 10 --learning_rate 0.05 --dx Linf --dy Linf --clipping_f box_clipping --batch_size 512 --momentum 0"
+    do script "cd '$SCRIPT_DIR' && '$PYTHON' mnist.py --seed 0 --epsilon_tr 0.4 --epsilon_te 4 --starting_epsilon_tr 0.01 --num_epochs 10 --nbins_tr 1 --nbins_te 10 --learning_rate 0.05 --step_size_pgd 0.3 --dx L2 --dy L2 --clipping_f box_clipping --batch_size 512 --momentum 0" 
+    do script "cd '$SCRIPT_DIR' && '$PYTHON' mnist.py --seed 0 --epsilon_tr 0.4 --epsilon_te 4 --starting_epsilon_tr 0.01 --num_epochs 10 --nbins_tr 5 --nbins_te 10 --learning_rate 0.05 --step_size_pgd 0.3 --dx L2 --dy L2 --clipping_f box_clipping --batch_size 512 --momentum 0" 
+    do script "cd '$SCRIPT_DIR' && '$PYTHON' mnist.py --seed 0 --epsilon_tr 0.01 --epsilon_te 0.15 --starting_epsilon_tr 0.01 --num_epochs 10 --nbins_tr 1 --nbins_te 10 --learning_rate 0.05 --step_size_pgd 0.3 --dx Linf --dy Linf --clipping_f box_clipping --batch_size 512 --momentum 0" 
+    do script "cd '$SCRIPT_DIR' && '$PYTHON' mnist.py --seed 0 --epsilon_tr 0.01 --epsilon_te 0.15 --starting_epsilon_tr 0.01 --num_epochs 10 --nbins_tr 5 --nbins_te 10 --learning_rate 0.05 --step_size_pgd 0.3 --dx Linf --dy Linf --clipping_f box_clipping --batch_size 512 --momentum 0"
 end tell
 EOF
