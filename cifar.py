@@ -54,7 +54,8 @@ else:
     device = torch.device("cpu")
 
 print("Device:", device)
-
+num_workers = 2 if device.type == "cuda" else 0
+pin_memory = device.type == "cuda"
 
 ####START SCRIPT SPECIFIC 
 more_general_mocreg = False  #never used 
@@ -119,6 +120,7 @@ hist_visualization_te = {mode: {} for mode in training_modes}
 
 ####START SCRIPT SPECIFIC 
 test_transform = transforms.Compose([transforms.ToTensor()]) 
+train_transform = test_transform
 
 # train_transform = transforms.Compose([  #to not mix input distr when computing genGAP
 #     transforms.RandomCrop(32, padding=4),
@@ -131,9 +133,9 @@ test_dataset = datasets.CIFAR10(root=str(save_path), train=False, download=True,
 union_dataset = ConcatDataset([train_dataset, test_dataset])
 
 
-train_loader =  DataLoader(train_dataset, batch_size=batch_size, shuffle=True, drop_last=False, num_workers=0)
-test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False, drop_last=False, num_workers=0)
-union_loader = DataLoader(union_dataset, batch_size=batch_size, shuffle=False, drop_last=False, num_workers=0)
+train_loader =  DataLoader(train_dataset, batch_size=batch_size, shuffle=True, drop_last=False, num_workers=num_workers,  pin_memory=pin_memory, persistent_workers=num_workers > 0)
+test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False, drop_last=False, num_workers=num_workers,  pin_memory=pin_memory, persistent_workers=num_workers > 0)
+union_loader = DataLoader(union_dataset, batch_size=batch_size, shuffle=False, drop_last=False, num_workers=num_workers,  pin_memory=pin_memory, persistent_workers=num_workers > 0)
 
 
 
@@ -146,6 +148,20 @@ union_loader = DataLoader(union_dataset, batch_size=batch_size, shuffle=False, d
 #this is done on the common point t= epsilon_tr, and for a fair comparison nbins = 1  (i.e. mocreg operates on a single site just like adv training)
 
 base_model = ResNet().to(device)
+initial_model_path = folder_path / "initial_model.pt"
+if initial_model_path.exists():
+    base_model.load_state_dict(
+        torch.load(
+            initial_model_path,
+            map_location=device,
+            weights_only=True
+        )
+    )
+else:
+    torch.save(
+        base_model.state_dict(),
+        initial_model_path
+    )
 ####END SCRIPT SPECIFIC 
 
 for mode, params in training_modes.items():
@@ -158,7 +174,35 @@ for mode, params in training_modes.items():
     model = copy.deepcopy(base_model)
     optimizer = torch.optim.SGD(model.parameters(), lr=learning_rate, momentum=momentum)
 
-    for epoch in range(num_epochs):
+    checkpoint_path = folder_path / f"checkpoint_{mode}.pt"
+
+    start_epoch = 0
+
+    if checkpoint_path.exists():
+
+        print(f"Resuming {mode} from checkpoint...")
+
+        checkpoint = torch.load(
+            checkpoint_path,
+            map_location=device,
+            weights_only=True
+        )
+
+        model.load_state_dict(checkpoint["model_state_dict"])
+        optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+
+        start_epoch = checkpoint["epoch"] + 1
+
+        print(f"Resuming from epoch {start_epoch + 1}")
+        torch.set_rng_state(checkpoint["torch_rng"])
+
+        if torch.cuda.is_available():
+            torch.cuda.set_rng_state_all(checkpoint["cuda_rng"])
+
+        np.random.set_state(checkpoint["numpy_rng"])
+        random.setstate(checkpoint["python_rng"])
+
+    for epoch in range(start_epoch, num_epochs):
 
         # if nbins_tr>1 and mode=="adv":
         #     #perform adv training subsequently (nbins_tr times)
@@ -177,9 +221,26 @@ for mode, params in training_modes.items():
         
         print(f"Epoch {epoch+1}, Loss: {epoch_loss/total_samples:.4f}")
         logger.info(f"Epoch {epoch+1}, Loss: {epoch_loss/total_samples:.4f}")
+
+        checkpoint_path = folder_path / f"checkpoint_{mode}.pt"
+
+        torch.save({
+            "epoch": epoch,
+            "model_state_dict": model.state_dict(),
+            "optimizer_state_dict": optimizer.state_dict(),
+            "loss": epoch_loss,
+            "torch_rng": torch.get_rng_state(),
+            "cuda_rng": torch.cuda.get_rng_state_all(),
+            "numpy_rng": np.random.get_state(),
+            "python_rng": random.getstate(),
+
+        }, checkpoint_path)
     
     #all training quantities are computed after (last) training (and at the end of all epochs), at the common reference value for adv training: epsilon_tr
     #all loss are avgs over whole reference set (either train or test), not an avg of the avg value coming from mini batch 
+    
+
+    
     clean_loss_tr, clean_accuracy_tr, _, _, _, _  = compute_adv_values(model, train_loader, 0, criterion, dx, learning_rate, clipping_f, device) 
     adv_loss_tr, adv_accuracy_tr,_, _, _, _ = compute_adv_values(model, train_loader, epsilon_tr, criterion, dx, learning_rate, clipping_f, device) 
 
